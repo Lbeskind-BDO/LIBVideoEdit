@@ -1,0 +1,10 @@
+dist/
+build/
+installer/
+*.spec
+ffmpeg.exe
+settings.json
+presets.json
+__pycache__/
+*.libve
+
