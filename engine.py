@@ -101,6 +101,11 @@ def _audio_part(tracks, dur, sp=1.0):
 def fx_chain(fx, w, h):
     """효과(회전/뒤집기/크롭/색보정) 필터 문자열과 결과 크기"""
     f = []
+    c = fx.get("crop")
+    if c:
+        cw, ch = max(16, int(c[2] * w) // 2 * 2), max(16, int(c[3] * h) // 2 * 2)
+        cx, cy = min(max(0, int(c[0] * w) // 2 * 2), w - cw), min(max(0, int(c[1] * h) // 2 * 2), h - ch)
+        f.append(f"crop={cw}:{ch}:{cx}:{cy}"); w, h = cw, ch
     r = fx.get("rot", 0)
     if r == 90: f.append("transpose=1"); w, h = h, w
     elif r == 270: f.append("transpose=2"); w, h = h, w
@@ -242,7 +247,9 @@ def encode(plan, out, target_mb, gpu, on_progress, job, fx=None):
                  lambda x: on_progress(0.4 + x * 0.6), job)
             return
         if ext == ".gif":
-            g = ("[0:v]fps=12,scale='min(480,iw)':-2:flags=lanczos,split[a][b];"
+            gw, gf = int(fx.get("gif_w", 480)), int(fx.get("gif_fps", 12))
+            sc = f"scale='min({gw},iw)':-2:flags=lanczos" if gw else "scale=iw:-2:flags=lanczos"
+            g = (f"[0:v]fps={gf},{sc},split[a][b];"
                  "[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4[o]")
             _run([*cat, "-filter_complex", g, "-map", "[o]", "-loop", "0", out], total,
                  lambda x: on_progress(0.4 + x * 0.6), job)

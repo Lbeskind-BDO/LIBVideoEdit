@@ -1,7 +1,7 @@
 [Setup]
 AppId={{6B1E5A3C-2D47-4F9A-9C1B-5A0E1B2C3D4E}
 AppName=LIB Video Edit
-AppVersion=1.1.0
+AppVersion=1.2.0
 AppPublisher=LIB
 DefaultDirName={localappdata}\Programs\LIB Video Edit
 DefaultGroupName=LIB Video Edit
@@ -42,4 +42,5 @@ function Relaunch: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
+
 

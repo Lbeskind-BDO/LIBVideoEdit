@@ -7,7 +7,7 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import *
 import engine
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 REPO = "Lbeskind-BDO/LIBVideoEdit"
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 PRESETS = os.path.join(APP_DIR, "presets.json")
@@ -562,8 +562,14 @@ class Preview(QWidget):
                     p.setPen(Qt.NoPen); p.setBrush(QColor("#4c7dff"))
                     for cx, cy in ((br.left(), br.top()), (br.right(), br.top()), (br.left(), br.bottom()), (br.right(), br.bottom())):
                         p.drawRect(QRectF(cx - 4, cy - 4, 8, 8))
+        if self.ed.crop:
+            cx, cy, cw, ch = self.ed.crop
+            cr = QRectF(r.x() + cx * r.width(), r.y() + cy * r.height(), cw * r.width(), ch * r.height())
+            path = QPainterPath(); path.addRect(r); path.addRect(cr)
+            p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 170)); p.drawPath(path)
+            p.setBrush(Qt.NoBrush); p.setPen(QPen(QColor("#3ddc84"), 2)); p.drawRect(cr)
         if self.drag:
-            p.setBrush(Qt.NoBrush); p.setPen(QPen(QColor("#4c7dff"), 2)); p.drawRect(QRectF(*self.drag).normalized())
+            p.setBrush(Qt.NoBrush); p.setPen(QPen(QColor("#3ddc84" if self.ed.crop_mode else "#4c7dff"), 2)); p.drawRect(QRectF(*self.drag).normalized())
 
     def sub_at(self, pos):
         if self.frame.isNull():
@@ -624,6 +630,9 @@ class Preview(QWidget):
         if self.frame.isNull() or e.button() != Qt.LeftButton:
             return
         pos = e.position()
+        if self.ed.crop_mode:
+            self.drag = (pos, pos)
+            return
         i = self.sub_at(pos)
         if i >= 0:
             self.ed.push()
@@ -675,7 +684,9 @@ class Preview(QWidget):
         if self.drag:
             (x1, y1), (x2, y2) = self.norm(self.drag[0]), self.norm(self.drag[1])
             self.drag = None
-            if abs(x2 - x1) > 0.01 and abs(y2 - y1) > 0.01:
+            if self.ed.crop_mode:
+                self.ed.crop_set(x1, y1, x2, y2)
+            elif abs(x2 - x1) > 0.01 and abs(y2 - y1) > 0.01:
                 self.ed.add_blur(dict(x=min(x1, x2), y=min(y1, y2), w=abs(x2 - x1), h=abs(y2 - y1), s=0, e=self.ed.dur))
         self.moving = self.bdrag = None
         self.refresh_cursor(e.position())
@@ -916,6 +927,7 @@ class Editor(QWidget):
         def lst(widget, hgt):
             widget.setFixedHeight(hgt); return widget
 
+        self.crop, self.crop_mode = None, False
         self.ptabs = Tabs()
 
         # --- 블러
@@ -987,6 +999,10 @@ class Editor(QWidget):
         f.addRow("회전", self.fx_rot); f.addRow("화면 비율", self.fx_aspect); f.addRow("밝기", self.fx_bright)
         f.addRow("대비", self.fx_contrast); f.addRow("채도", self.fx_sat); f.addRow("페이드 인/아웃", self.fx_fade)
         v.addLayout(f); v.addLayout(row(self.fx_h, self.fx_v)); v.addWidget(self.fx_mute)
+        v.addWidget(sec("영역 크롭 (보여줄 부분만 남기기)"))
+        self.crop_label = QLabel("지정 안 함"); self.crop_label.setObjectName("hint")
+        v.addLayout(row(button("영역 지정", self.crop_start), button("해제", self.crop_clear)))
+        v.addWidget(self.crop_label)
         v.addWidget(sec("워터마크 (로고 이미지)"))
         v.addLayout(row(button("이미지 선택", self.wm_pick), self.fx_wm_pos, button("제거", self.wm_clear)))
         v.addWidget(self.fx_wm_label)
@@ -1008,6 +1024,12 @@ class Editor(QWidget):
         for c in (self.auto_vol, self.gpu, self.proxy_on):
             v.addWidget(c)
         v.addWidget(button("영상 내보내기", self.export, "primary"))
+        v.addWidget(sec("GIF 만들기"))
+        self.gif_fps = combo([("10 프레임", 10), ("15 프레임", 15), ("20 프레임", 20)]); self.gif_fps.setCurrentIndex(1)
+        self.gif_w = combo([("가로 320px", 320), ("가로 480px", 480), ("가로 640px", 640), ("원본 크기", 0)]); self.gif_w.setCurrentIndex(1)
+        v.addLayout(row(self.gif_fps, self.gif_w))
+        v.addWidget(button("GIF로 저장", lambda: self.export("gif")))
+        v.addWidget(hint("시작점~끝점으로 구간을 잡은 뒤 '구간만 남기기'를 하면 그 부분만 GIF가 됩니다. 길수록 용량이 커집니다(10초 이내 권장)."))
         v.addWidget(hint("목표 용량을 정하면 그 크기를 넘지 않게 화질을 자동으로 맞춥니다."))
         v.addStretch(); self.ptabs.addTab(w, "내보내기")
 
@@ -1037,6 +1059,7 @@ class Editor(QWidget):
             return self.win.alert(str(e))
         self.path, self.info, self.dur = path, info, info["dur"]
         self.keep, self.speeds, self.blurs, self.subs = [(0.0, self.dur)], [], [], []
+        self.crop = None; self.crop_mode = False
         self.mark_in = self.mark_out = None
         self.proj_path, self._tgt = None, None
         self.hist.clear(); self.redo_stack.clear(); self._last_key = None
@@ -1510,12 +1533,40 @@ class Editor(QWidget):
             self.win.status.setText("저장 완료: " + out if ok else "이미지 저장 실패")
 
     def fx_dict(self):
-        return dict(rot=self.fx_rot.currentData(), aspect=self.fx_aspect.currentData(), hflip=self.fx_h.isChecked(),
+        return dict(crop=self.crop, rot=self.fx_rot.currentData(), aspect=self.fx_aspect.currentData(), hflip=self.fx_h.isChecked(),
                     vflip=self.fx_v.isChecked(), bright=self.fx_bright.value(), contrast=self.fx_contrast.value(),
                     sat=self.fx_sat.value(), fade=self.fx_fade.value(), mute=self.fx_mute.isChecked(),
                     wm=self.fx_wm, wm_pos=self.fx_wm_pos.currentData())
 
+    def crop_start(self):
+        if not self.path:
+            return self.win.alert("먼저 영상을 열어주세요.")
+        self.crop_mode = True
+        self.win.status.setText("영상 위에서 남길 영역을 드래그하세요.")
+        self.preview.setCursor(Qt.CrossCursor)
+
+    def crop_set(self, x1, y1, x2, y2):
+        self.crop_mode = False
+        if abs(x2 - x1) > 0.02 and abs(y2 - y1) > 0.02:
+            self.crop = (min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
+        self.crop_text()
+
+    def crop_clear(self):
+        self.crop, self.crop_mode = None, False
+        self.crop_text(); self.preview.update()
+
+    def crop_text(self):
+        if self.crop and self.info:
+            self.crop_label.setText(f"{int(self.crop[2] * self.info['w']):,} × {int(self.crop[3] * self.info['h']):,} px 영역만 남김")
+        else:
+            self.crop_label.setText("지정 안 함")
+        self.win.status.setText(self.crop_label.text())
+        self.preview.update()
+
     def fx_load(self, d):
+        self.crop = tuple(d["crop"]) if d.get("crop") else None
+        if hasattr(self, "crop_label"):
+            self.crop_text()
         self.fx_rot.setCurrentIndex(max(0, self.fx_rot.findData(d.get("rot", 0))))
         self.fx_aspect.setCurrentIndex(max(0, self.fx_aspect.findData(d.get("aspect"))))
         self.fx_h.setChecked(d.get("hflip", False)); self.fx_v.setChecked(d.get("vflip", False))
@@ -1590,10 +1641,13 @@ class Editor(QWidget):
             f.write("\n".join(lines))
         self.win.status.setText("SRT 저장 완료: " + out)
 
-    def export(self):
+    def export(self, kind=None):
         if not self.path:
             return self.win.alert("먼저 영상을 열어주세요.")
-        out, _ = FileDialog.getSaveFileName(self, "내보내기", os.path.splitext(self.path)[0] + "_edit.mp4", "MP4 영상 (*.mp4);;GIF 움짤 (*.gif);;MP3 소리만 (*.mp3)")
+        if kind == "gif":
+            out, _ = FileDialog.getSaveFileName(self, "GIF 저장", os.path.splitext(self.path)[0] + "_edit.gif", "GIF 움짤 (*.gif)")
+        else:
+            out, _ = FileDialog.getSaveFileName(self, "내보내기", os.path.splitext(self.path)[0] + "_edit.mp4", "MP4 영상 (*.mp4);;GIF 움짤 (*.gif);;MP3 소리만 (*.mp3)")
         if not out:
             return
         if os.path.normcase(os.path.abspath(out)) == os.path.normcase(os.path.abspath(self.path)):
@@ -1608,7 +1662,7 @@ class Editor(QWidget):
             png = os.path.join(tmp.name, f"sub{i}.png"); img.save(png)
             subs.append((png, x, y, s["s"], s["e"]))
         args = (self.path, info, list(self.keep), list(self.speeds), blurs, subs, self.height_box.currentData(),
-                self.volume.value(), self.auto_vol.isChecked(), self.fx_dict())
+                self.volume.value(), self.auto_vol.isChecked(), dict(self.fx_dict(), gif_fps=self.gif_fps.currentData(), gif_w=self.gif_w.currentData()))
         target, gpu = self.target.value(), self.gpu.isChecked()
 
         def work(progress, job):
